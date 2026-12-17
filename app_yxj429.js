@@ -44,6 +44,7 @@ function defaultState() {
     selectedTopic: "t01",
     sprintFilter: "all",
     drafts: {},
+    pastDrafts: {},
     pastSeen: {},
     pastMastered: {},
     pastWrong: {}
@@ -62,6 +63,7 @@ function loadState() {
       selectedTopic: TOPICS.some(t => t.id === saved.selectedTopic) ? saved.selectedTopic : base.selectedTopic,
       sprintFilter: saved.sprintFilter === "all" || TOPICS.some(t => t.id === saved.sprintFilter) ? saved.sprintFilter : "all",
       drafts: saved.drafts && typeof saved.drafts === "object" ? saved.drafts : {},
+      pastDrafts: saved.pastDrafts && typeof saved.pastDrafts === "object" ? saved.pastDrafts : {},
       pastSeen: saved.pastSeen && typeof saved.pastSeen === "object" ? saved.pastSeen : {},
       pastMastered: saved.pastMastered && typeof saved.pastMastered === "object" ? saved.pastMastered : {},
       pastWrong: saved.pastWrong && typeof saved.pastWrong === "object" ? saved.pastWrong : {}
@@ -82,6 +84,8 @@ const ui = {
   pastPaperId: null,
   pastQuestionId: null,
   pastRevealed: new Set(),
+  pastGrades: {},
+  baseGrades: {},
   pastTrackFilter: "all",
   pastYearFilter: "all",
   pastExamFilter: "all",
@@ -698,6 +702,212 @@ const PAST_SECTION_ORDER = ["choice", "reading", "program", "comprehensive"];
 
 function typeTonePast(section) {
   return { choice: "violet", reading: "teal", program: "amber", comprehensive: "coral" }[section] || "";
+}
+
+const C_GRADER_APIS = [
+  "printf", "scanf", "puts", "gets", "putchar", "getchar", "fgets", "fputs",
+  "fgetc", "fputc", "fprintf", "fscanf", "fopen", "fclose", "malloc", "calloc",
+  "realloc", "free", "strlen", "strcpy", "strncpy", "strcmp", "strcat", "sprintf",
+  "sqrt", "fabs", "pow", "abs", "toupper", "tolower", "perror", "exit"
+];
+
+function stripCNoise(code) {
+  return String(code || "")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/[^\n]*/g, " ")
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/'(?:\\.|[^'\\])*'/g, "''");
+}
+
+function cBalanceReport(cleanCode) {
+  const pairs = { "}": "{", ")": "(", "]": "[" };
+  const stack = [];
+  let mismatched = false;
+  for (const character of cleanCode) {
+    if ("{([".includes(character)) stack.push(character);
+    else if ("})]".includes(character)) {
+      if (stack.pop() !== pairs[character]) {
+        mismatched = true;
+        break;
+      }
+    }
+  }
+  return {
+    braces: (cleanCode.match(/\{/g) || []).length === (cleanCode.match(/\}/g) || []).length,
+    parens: (cleanCode.match(/\(/g) || []).length === (cleanCode.match(/\)/g) || []).length,
+    brackets: (cleanCode.match(/\[/g) || []).length === (cleanCode.match(/\]/g) || []).length,
+    properlyNested: !mismatched && stack.length === 0
+  };
+}
+
+function extractCFunctions(cleanCode) {
+  const functions = new Set();
+  const pattern = /(?:^|[;\n{}])\s*(?:static\s+)?(?:const\s+)?(?:unsigned\s+|signed\s+)?(?:struct\s+\w+|[A-Za-z_]\w*)\s*\**\s*([A-Za-z_]\w*)\s*\([^;{}]*\)\s*\{/g;
+  let match;
+  while ((match = pattern.exec(cleanCode))) {
+    if (!["if", "for", "while", "switch", "else", "do"].includes(match[1])) functions.add(match[1]);
+  }
+  return functions;
+}
+
+function gradeCSubmission(code, reference) {
+  const source = String(code || "");
+  const cleanCode = stripCNoise(source);
+  const ref = String(reference || "");
+  if (!ref.trim()) {
+    return {
+      available: false,
+      score: null,
+      label: "暂无参考答案",
+      items: [{ status: "warn", title: "本题无法进行参考式预批改", detail: "原始资料没有提供可提取的参考代码，已保存你的代码草稿。" }]
+    };
+  }
+  if (!source.trim()) {
+    return {
+      available: true,
+      score: 0,
+      label: "等待输入代码",
+      items: [{ status: "fail", title: "尚未填写代码", detail: "先在代码编辑区完成程序，再点击智能批改。" }]
+    };
+  }
+
+  const refClean = stripCNoise(ref);
+  const items = [];
+  let score = 0;
+  const addItem = (status, title, detail, points = 0) => {
+    items.push({ status, title, detail });
+    score += points;
+  };
+
+  const substantial = cleanCode.length >= 30 && /[;{}]/.test(cleanCode);
+  addItem(
+    substantial ? "pass" : "fail",
+    substantial ? "已检测到完整代码片段" : "代码内容过短",
+    substantial ? "代码长度和基础语句结构达到检查要求。" : "当前内容不足以形成可批改的 C 程序。",
+    substantial ? 10 : 0
+  );
+
+  const balance = cBalanceReport(cleanCode);
+  const balanceScore = (balance.braces && balance.properlyNested ? 10 : 0)
+    + (balance.parens && balance.properlyNested ? 6 : 0)
+    + (balance.brackets && balance.properlyNested ? 4 : 0);
+  const balanceOk = balance.braces && balance.parens && balance.brackets && balance.properlyNested;
+  addItem(
+    balanceOk ? "pass" : "fail",
+    balanceOk ? "括号与花括号配对正确" : "括号或花括号存在不配对",
+    balanceOk ? "大括号、圆括号和方括号数量及嵌套层级正常。" : `大括号${balance.braces ? "正常" : "不配对"}，圆括号${balance.parens ? "正常" : "不配对"}，方括号${balance.brackets ? "正常" : "不配对"}。`,
+    balanceScore
+  );
+
+  const getHeaders = value => new Set([...value.matchAll(/#\s*include\s*[<"]([^>"]+)[>"]/g)].map(match => match[1].trim()));
+  const expectedHeaders = getHeaders(refClean);
+  const userHeaders = getHeaders(cleanCode);
+  const missingHeaders = [...expectedHeaders].filter(header => !userHeaders.has(header));
+  addItem(
+    missingHeaders.length ? "fail" : "pass",
+    missingHeaders.length ? "头文件检查有遗漏" : "头文件检查通过",
+    expectedHeaders.size
+      ? (missingHeaders.length ? `参考实现使用 ${[...expectedHeaders].join("、")}；建议补充 ${missingHeaders.map(item => `#include <${item}>`).join("、")}。` : `已包含参考实现需要的头文件：${[...expectedHeaders].join("、")}。`)
+      : "参考实现没有额外头文件要求。",
+    missingHeaders.length ? 0 : 10
+  );
+
+  const refFunctions = extractCFunctions(refClean);
+  const userFunctions = extractCFunctions(cleanCode);
+  const expectsMain = refFunctions.has("main");
+  const userHasMain = /\bmain\s*\(/.test(cleanCode);
+  if (expectsMain) {
+    addItem(
+      userHasMain ? "pass" : "fail",
+      userHasMain ? "已定义主函数" : "缺少 main 函数",
+      userHasMain ? "检测到程序入口 main。" : "参考实现从 main 开始组织程序，建议补全主函数。",
+      userHasMain ? 10 : 0
+    );
+  }
+
+  const expectedFunctions = [...refFunctions].filter(name => name !== "main");
+  const missingFunctions = expectedFunctions.filter(name => !userFunctions.has(name) && !new RegExp(`\\b${name}\\s*\\(`).test(cleanCode));
+  addItem(
+    missingFunctions.length ? "fail" : "pass",
+    missingFunctions.length ? "自定义函数检查未全部通过" : "自定义函数结构检查通过",
+    expectedFunctions.length
+      ? (missingFunctions.length ? `参考实现包含函数 ${expectedFunctions.join("、")}，当前未检测到：${missingFunctions.join("、")}。` : `检测到参考实现要求的函数：${expectedFunctions.join("、")}。`)
+      : "参考实现没有要求额外的自定义函数。",
+    expectedFunctions.length ? Math.round(((expectedFunctions.length - missingFunctions.length) / expectedFunctions.length) * 20) : 20
+  );
+
+  const features = [];
+  if (/\b(if|switch)\b|\?/.test(refClean)) {
+    features.push({ title: "条件判断结构", ok: /\bif\b|\bswitch\b|\?/.test(cleanCode), weight: 5, detail: "使用 if、switch 或条件运算符完成分支。" });
+  }
+  if (/\b(for|while|do)\b/.test(refClean)) {
+    const recursive = expectedFunctions.some(name => (cleanCode.match(new RegExp(`\\b${name}\\s*\\(`, "g")) || []).length >= 2);
+    features.push({ title: "循环或等价迭代结构", ok: /\b(for|while|do)\b/.test(cleanCode) || recursive, weight: 5, detail: "检测到循环语句或递归迭代。" });
+  } else if (expectedFunctions.some(name => (refClean.match(new RegExp(`\\b${name}\\s*\\(`, "g")) || []).length >= 2)) {
+    const recursive = expectedFunctions.some(name => (cleanCode.match(new RegExp(`\\b${name}\\s*\\(`, "g")) || []).length >= 2);
+    features.push({ title: "递归结构", ok: recursive, weight: 5, detail: "参考实现采用递归，当前代码需检测到函数自调用。" });
+  }
+  if (/\[[^\]]+\]/.test(refClean)) {
+    features.push({ title: "数组结构", ok: /\[[^\]]+\]/.test(cleanCode), weight: 5, detail: "使用数组声明或下标访问。" });
+  }
+  if (/\b(struct|typedef)\b/.test(refClean)) {
+    features.push({ title: "结构体或类型别名", ok: /\b(struct|typedef)\b/.test(cleanCode), weight: 5, detail: "使用 struct 或 typedef 组织数据。" });
+  }
+  if (/->/.test(refClean) || /\b(?:int|char|float|double|void|long|short)\s*\*/.test(refClean)) {
+    features.push({ title: "指针或链表操作", ok: /->/.test(cleanCode) || /\b(?:int|char|float|double|void|long|short)\s*\*/.test(cleanCode), weight: 5, detail: "检测到指针声明、解引用或结构体成员访问。" });
+  }
+  if (features.length) {
+    const passedFeatures = features.filter(item => item.ok);
+    addItem(
+      passedFeatures.length === features.length ? "pass" : "warn",
+      `关键算法结构 ${passedFeatures.length}/${features.length}`,
+      features.map(item => `${item.ok ? "✓" : "○"} ${item.title}`).join("；"),
+      Math.round((passedFeatures.length / features.length) * 20)
+    );
+  } else {
+    addItem("pass", "关键算法结构", "参考实现没有额外的固定控制结构要求。", 20);
+  }
+
+  const expectedApis = new Set(C_GRADER_APIS.filter(api => new RegExp(`\\b${api}\\s*\\(`).test(refClean)));
+  const missingApis = [...expectedApis].filter(api => !new RegExp(`\\b${api}\\s*\\(`).test(cleanCode));
+  addItem(
+    missingApis.length ? "warn" : "pass",
+    missingApis.length ? "常用库函数可继续核对" : "常用库函数使用合理",
+    expectedApis.size
+      ? (missingApis.length ? `参考实现使用了 ${expectedApis.size} 个标准库函数，当前未检测到：${missingApis.join("、")}。若你采用了等价写法可忽略此项。` : `检测到参考实现所需的库函数调用：${[...expectedApis].join("、")}。`)
+      : "参考实现没有固定标准库调用要求。",
+    expectedApis.size ? Math.round(((expectedApis.size - missingApis.length) / expectedApis.size) * 10) : 10
+  );
+
+  if (!balanceOk) score = Math.min(score, 60);
+  if (!substantial) score = Math.min(score, 30);
+  score = Math.max(0, Math.min(100, Math.round(score)));
+  const label = score >= 85 ? "结构与参考实现高度吻合" : score >= 70 ? "主体结构较完整" : score >= 50 ? "已具备基本骨架" : "仍需补充关键结构";
+  items.push({
+    status: "warn",
+    title: "批改边界说明",
+    detail: "本结果是离线结构预批改，不是编译器或运行结果；允许等价算法和不同变量名，最终请以真实编译、测试用例和任课教师标准为准。"
+  });
+  return { available: true, score, label, items };
+}
+
+function renderGradePanel(grade) {
+  if (!grade) return "";
+  const statusIcon = status => status === "pass" ? "✓" : status === "warn" ? "!" : "×";
+  return `
+    <section class="static-grade-panel ${grade.available ? "" : "is-unavailable"}" aria-live="polite">
+      <div class="static-grade-summary">
+        <div class="static-grade-score"><strong>${grade.available ? grade.score : "—"}</strong><small>${grade.available ? "/ 100" : "参考缺失"}</small></div>
+        <div><span>离线代码预批改</span><h4>${escapeHTML(grade.label)}</h4></div>
+      </div>
+      <div class="static-grade-list">
+        ${grade.items.map(item => `
+          <div class="static-grade-item ${item.status}">
+            <i>${statusIcon(item.status)}</i>
+            <div><b>${escapeHTML(item.title)}</b><p>${escapeHTML(item.detail)}</p></div>
+          </div>`).join("")}
+      </div>
+    </section>`;
 }
 
 function pastSourceLabel(question) {
