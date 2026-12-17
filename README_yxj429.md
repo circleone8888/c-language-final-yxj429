@@ -24,6 +24,8 @@
 
 在 Windows 上也可以双击 `打开免费网站_yxj429.bat`，它会用默认浏览器打开网站。
 
+项目另有一个极简 `index.html` 网关，只用于 GitHub Pages 等静态托管服务的根目录自动跳转；网站主体始终是 `index_yxj429.html`。
+
 如果浏览器限制本地文件的某些功能，可在项目目录运行：
 
 ```powershell
@@ -49,6 +51,7 @@ python -m http.server 8080
 ```text
 c语言/
 ├── index_yxj429.html             页面结构与四个功能视图
+├── index.html                    GitHub Pages 根目录跳转网关
 ├── styles_yxj429.css             响应式界面样式
 ├── topics_yxj429.js              22 个考点的知识讲解
 ├── questions-a_yxj429.js         考点 01—11 的题目
