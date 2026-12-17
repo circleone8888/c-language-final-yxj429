@@ -4,14 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#20243f">
-  <meta name="description" content="免费、离线可用的 C 语言期末复习网站，包含考点讲解、随机速刷、错题回顾和限时模拟。">
+  <meta name="description" content="重庆邮电大学 C 语言期末专版：19 套历年期末资料、564 道可读真题，配套系统复习、错题本和模拟小测。">
   <meta name="author" content="袁小钧">
-  <title>C 语言期末练习室 · 免费开源</title>
+  <title>重邮 C 语言期末专版 · 袁小钧</title>
   <link rel="icon" href="favicon_yxj429.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles_yxj429.css">
   <script src="topics_yxj429.js" defer></script>
   <script src="questions-a_yxj429.js" defer></script>
   <script src="questions-b_yxj429.js" defer></script>
+  <script src="cqupt-past_yxj429.js" defer></script>
   <script src="app_yxj429.js" defer></script>
 </head>
 <body>
@@ -19,32 +20,36 @@
 
   <div class="app-shell">
     <aside class="sidebar" aria-label="主导航">
-      <a class="brand" href="#learn" data-nav="learn" aria-label="返回复习首页">
+      <a class="brand" href="#past" data-nav="past" aria-label="返回重邮期末首页">
         <span class="brand-mark" aria-hidden="true">
           <span>C</span><i>{ }</i>
         </span>
         <span>
-          <strong>期末练习室</strong>
-          <small>C LANGUAGE LAB</small>
+          <strong>重邮期末专版</strong>
+          <small>CQUPT · C LANGUAGE LAB</small>
         </span>
       </a>
 
       <div class="side-label">学习路径</div>
       <nav class="side-nav">
-        <button class="nav-btn is-active" type="button" data-nav="learn">
+        <button class="nav-btn is-active" type="button" data-nav="past">
           <span class="nav-no">01</span>
-          <span class="nav-copy"><b>系统复习</b><small>学考点 · 做例题</small></span>
+          <span class="nav-copy"><b>重邮历年期末</b><small>19 套资料 · 564 道真题</small></span>
+        </button>
+        <button class="nav-btn" type="button" data-nav="learn">
+          <span class="nav-no">02</span>
+          <span class="nav-copy"><b>系统复习</b><small>22 考点 · 44 道练习</small></span>
         </button>
         <button class="nav-btn" type="button" data-nav="sprint">
-          <span class="nav-no">02</span>
+          <span class="nav-no">03</span>
           <span class="nav-copy"><b>考前速刷</b><small>一题一反馈</small></span>
         </button>
         <button class="nav-btn" type="button" data-nav="wrong">
-          <span class="nav-no">03</span>
+          <span class="nav-no">04</span>
           <span class="nav-copy"><b>错题回顾</b><small id="wrongNavCount">0 题待复习</small></span>
         </button>
         <button class="nav-btn" type="button" data-nav="exam">
-          <span class="nav-no">04</span>
+          <span class="nav-no">05</span>
           <span class="nav-copy"><b>模拟小测</b><small>10 题 · 10 分钟</small></span>
         </button>
       </nav>
@@ -65,9 +70,9 @@
 
     <div class="main-wrap">
       <header class="mobile-top">
-        <a class="brand brand-mobile" href="#learn" data-nav="learn">
+        <a class="brand brand-mobile" href="#past" data-nav="past">
           <span class="brand-mark" aria-hidden="true"><span>C</span><i>{ }</i></span>
-          <span><strong>期末练习室</strong><small>C LANGUAGE LAB</small></span>
+          <span><strong>重邮期末专版</strong><small>CQUPT · C LANGUAGE LAB</small></span>
         </a>
         <button class="local-pill" type="button" id="localPill" title="查看本地数据说明">
           <span class="pulse-dot"></span> 本机存储
@@ -75,18 +80,59 @@
       </header>
 
       <main id="main" tabindex="-1">
+        <!-- 重邮历年期末 -->
+        <section class="view is-visible" id="view-past" data-view="past" aria-labelledby="pastTitle">
+          <div class="past-hero" id="pastHero">
+            <div class="past-hero-copy">
+              <span class="past-school">CQUPT · 重庆邮电大学</span>
+              <h1 id="pastTitle">重邮 C 语言<br><em>历年期末真题库</em></h1>
+              <p>专门整理重庆邮电大学计算机类与非计算机类 C 语言期末资料。每道题保留原始题号，并标明学年、学期、卷别和大题来源。</p>
+              <div class="past-hero-actions">
+                <button class="btn past-primary" type="button" id="pastStartBtn" data-action="past-start">开始刷重邮真题 <span aria-hidden="true">→</span></button>
+                <button class="btn past-ghost" type="button" data-action="past-random-paper">随机开一套</button>
+              </div>
+            </div>
+            <div class="past-hero-board" aria-hidden="true">
+              <div class="postmark"><b>CQUPT</b><span>重庆邮电大学</span><i>期末专版</i></div>
+              <div class="mail-card mail-a"><span>计算机类</span><b>《C 语言程序设计（上）》</b><small>A2040900 · 期末 A/B 卷</small></div>
+              <div class="mail-card mail-b"><span>非计算机类</span><b>《C 语言程序设计》</b><small>A1040040 · 2020—2024</small></div>
+              <div class="mail-lines"><i></i><i></i><i></i></div>
+            </div>
+          </div>
+
+          <div class="past-stats" id="pastStats" aria-label="重邮期末资料概况">
+            <article><span>资料套数</span><strong id="pastStatSets">19</strong><small>17 套完整卷 + 1 套补考 + 1 套加密原卷</small></article>
+            <article><span>可读真题</span><strong id="pastStatQuestions">564</strong><small>逐题结构化，保留原题号</small></article>
+            <article><span>覆盖课程</span><strong>2</strong><small>计算机类 · 非计算机类</small></article>
+            <article><span>我的进度</span><strong id="pastStatMastered">0</strong><small>已标记掌握的重邮真题</small></article>
+          </div>
+
+          <div class="past-filter-card" id="pastFilters">
+            <div class="past-search">
+              <label for="pastSearch">搜索真题</label>
+              <div class="past-search-box"><span aria-hidden="true">⌕</span><input id="pastSearch" type="search" placeholder="输入关键词，例如：指针、sizeof、水仙花数…" autocomplete="off"></div>
+            </div>
+            <div class="past-selects">
+              <label>课程分类<select id="pastTrack"><option value="all">全部课程</option><option value="计算机类">计算机类</option><option value="非计算机类">非计算机类</option></select></label>
+              <label>学年学期<select id="pastYear"><option value="all">全部学年</option></select></label>
+              <label>卷别<select id="pastExam"><option value="all">全部卷别</option><option value="期末A卷">期末A卷</option><option value="期末B卷">期末B卷</option><option value="补考卷">补考卷</option></select></label>
+            </div>
+          </div>
+          <div id="pastStage" aria-live="polite"></div>
+        </section>
+
         <!-- 系统复习 -->
-        <section class="view is-visible" id="view-learn" data-view="learn" aria-labelledby="learnTitle">
+        <section class="view" id="view-learn" data-view="learn" aria-labelledby="learnTitle" hidden>
           <div class="hero">
             <div class="hero-copy">
-              <span class="eyebrow"><i></i> 免费 · 无需注册 · 离线可用</span>
-              <h1 id="learnTitle">把 C 语言期末，<br>拆成<span>今天能完成</span>的小事。</h1>
-              <p>22 个核心考点，44 道原创练习。先从薄弱处补概念，再用错题和模拟小测把知识真正留在脑子里。</p>
+              <span class="eyebrow"><i></i> 重庆邮电大学 · 免费 · 无需注册</span>
+              <h1 id="learnTitle">把重邮 C 语言期末，<br>拆成<span>今天能完成</span>的小事。</h1>
+              <p>564 道历年期末真题按学校、学年、学期、卷别和原题号整理，再配合 22 个考点与 44 道基础练习，覆盖从查漏补缺到整卷冲刺。</p>
               <div class="hero-actions">
-                <button class="btn btn-primary" type="button" data-goto="sprint">
-                  开始随机速刷 <span aria-hidden="true">→</span>
+                <button class="btn btn-primary" type="button" data-goto="past">
+                  进入重邮历年期末 <span aria-hidden="true">→</span>
                 </button>
-                <button class="btn btn-ghost" type="button" data-goto="exam">看看模拟小测</button>
+                <button class="btn btn-ghost" type="button" data-goto="sprint">开始随机速刷</button>
               </div>
             </div>
             <div class="hero-art" aria-hidden="true">
@@ -192,14 +238,15 @@
       </main>
 
       <footer class="site-foot">
-        <span>袁小钧 · 用原创内容，让期末复习更轻松。</span>
+        <span>袁小钧 · 重庆邮电大学 C 语言期末专版</span>
         <span>MIT License · YXJ429 · 数据仅存于当前浏览器</span>
       </footer>
     </div>
   </div>
 
   <nav class="bottom-nav" aria-label="移动端主导航">
-    <button class="is-active" type="button" data-nav="learn"><span>◆</span><small>复习</small></button>
+    <button class="is-active" type="button" data-nav="past"><span>邮</span><small>重邮</small></button>
+    <button type="button" data-nav="learn"><span>◆</span><small>复习</small></button>
     <button type="button" data-nav="sprint"><span>↗</span><small>速刷</small></button>
     <button type="button" data-nav="wrong"><span>↺</span><small>错题</small><i id="wrongDot" hidden></i></button>
     <button type="button" data-nav="exam"><span>中</span><small>小测</small></button>

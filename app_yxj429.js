@@ -26,6 +26,15 @@ const QUESTIONS = RAW_QUESTIONS.map(question => {
   };
 });
 const STORE_KEY = "cfree-study-v1";
+const CQUPT = typeof CFINAL_CQUPT_DATA !== "undefined"
+  ? CFINAL_CQUPT_DATA
+  : { meta: { papersTotal: 0, questionCount: 0 }, papers: [], questions: [] };
+const pastPaperMap = new Map(CQUPT.papers.map(paper => [paper.id, paper]));
+const pastQuestionMap = new Map(CQUPT.questions.map(question => [question.id, question]));
+const pastQuestionsByPaper = new Map(CQUPT.papers.map(paper => [
+  paper.id,
+  CQUPT.questions.filter(question => question.paperId === paper.id)
+]));
 
 function defaultState() {
   return {
@@ -34,7 +43,10 @@ function defaultState() {
     examHistory: [],
     selectedTopic: "t01",
     sprintFilter: "all",
-    drafts: {}
+    drafts: {},
+    pastSeen: {},
+    pastMastered: {},
+    pastWrong: {}
   };
 }
 
@@ -49,7 +61,10 @@ function loadState() {
       examHistory: Array.isArray(saved.examHistory) ? saved.examHistory.slice(0, 10) : [],
       selectedTopic: TOPICS.some(t => t.id === saved.selectedTopic) ? saved.selectedTopic : base.selectedTopic,
       sprintFilter: saved.sprintFilter === "all" || TOPICS.some(t => t.id === saved.sprintFilter) ? saved.sprintFilter : "all",
-      drafts: saved.drafts && typeof saved.drafts === "object" ? saved.drafts : {}
+      drafts: saved.drafts && typeof saved.drafts === "object" ? saved.drafts : {},
+      pastSeen: saved.pastSeen && typeof saved.pastSeen === "object" ? saved.pastSeen : {},
+      pastMastered: saved.pastMastered && typeof saved.pastMastered === "object" ? saved.pastMastered : {},
+      pastWrong: saved.pastWrong && typeof saved.pastWrong === "object" ? saved.pastWrong : {}
     };
   } catch (error) {
     console.warn("读取本地学习记录失败，将使用新记录。", error);
@@ -58,9 +73,19 @@ function loadState() {
 }
 
 let state = loadState();
-let currentView = "learn";
+let currentView = "past";
 const feedback = {};
-const ui = { sprintCurrent: null, exam: null };
+const ui = {
+  sprintCurrent: null,
+  exam: null,
+  pastPaperId: null,
+  pastQuestionId: null,
+  pastRevealed: new Set(),
+  pastTrackFilter: "all",
+  pastYearFilter: "all",
+  pastExamFilter: "all",
+  pastSearch: ""
+};
 let toastTimer = null;
 let examTimerId = null;
 
@@ -152,7 +177,8 @@ function getStats() {
   const totalTries = attemptList.reduce((sum, item) => sum + (Number(item.attempts) || 0), 0);
   const totalCorrect = attemptList.reduce((sum, item) => sum + (Number(item.correct) || 0), 0);
   const masteredTopics = TOPICS.filter(topic => topicProgress(topic.id).done).length;
-  const wrongCount = Object.keys(state.wrong).filter(id => questionMap.has(id)).length;
+  const wrongCount = Object.keys(state.wrong).filter(id => questionMap.has(id)).length
+    + Object.keys(state.pastWrong || {}).filter(id => pastQuestionMap.has(id)).length;
   return {
     practiced: validIds.length,
     totalTries,
@@ -176,6 +202,7 @@ function updateStats() {
   set("#wrongNavCount", `${stats.wrongCount} 题待复习`);
   set("#sprintDone", stats.practiced);
   set("#sprintTotal", QUESTIONS.length);
+  set("#pastStatMastered", Object.keys(state.pastMastered || {}).filter(id => pastQuestionMap.has(id)).length);
   const wrongDot = $("#wrongDot");
   if (wrongDot) wrongDot.hidden = stats.wrongCount === 0;
   const bar = $("#sprintBar");
@@ -555,17 +582,20 @@ function renderWrong() {
   const records = Object.entries(state.wrong)
     .filter(([id]) => questionMap.has(id))
     .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0));
-  if (!records.length) {
+  const pastRecords = Object.entries(state.pastWrong || {})
+    .filter(([id]) => pastQuestionMap.has(id))
+    .sort((a, b) => (b[1].updatedAt || 0) - (a[1].updatedAt || 0));
+  if (!records.length && !pastRecords.length) {
     list.innerHTML = `
       <div class="empty-card">
         <div class="empty-illustration">✓</div>
         <h3>错题本现在很干净</h3>
-        <p>做错的题会自动出现在这里。重做后答对，它会自动移出；不需要手动整理。</p>
-        <button class="btn btn-primary" type="button" data-goto="sprint">去随机速刷几题</button>
+        <p>系统练习做错会自动收录；重邮历年真题可手动加入错题。标记掌握后会从这里移出。</p>
+        <button class="btn btn-primary" type="button" data-goto="past">去做重邮历年真题</button>
       </div>`;
     return;
   }
-  list.innerHTML = records.map(([id, reason]) => {
+  const baseHTML = records.map(([id, reason]) => {
     const question = questionMap.get(id);
     const context = "wrong";
     return `
@@ -580,6 +610,354 @@ function renderWrong() {
         ${renderQuestionBody(question, context, feedback[`${context}:${id}`] || null)}
       </article>`;
   }).join("");
+  const pastHTML = pastRecords.length ? `
+    <div class="past-wrong-group-title">重邮历年期末错题</div>
+    ${pastRecords.map(([id, reason]) => {
+      const question = pastQuestionMap.get(id);
+      const revealed = ui.pastRevealed.has(id);
+      const context = question.context ? `
+        <details class="solution-box past-wrong-context">
+          <summary>查看本题所属程序</summary>
+          <div class="solution-body"><pre><code>${escapeHTML(question.context)}</code></pre></div>
+        </details>` : "";
+      return `
+        <article class="wrong-card past-wrong-card" data-past-wrong="${id}">
+          <div class="wrong-reason">
+            <span>收录时间：${escapeHTML(historyTime(reason.updatedAt || Date.now()))}</span>
+            <span>标记“已掌握”后自动移出</span>
+          </div>
+          <div class="past-source-label">${escapeHTML(pastSourceLabel(question))}</div>
+          <p class="past-question-text">${escapeHTML(question.text)}</p>
+          ${context}
+          <div class="past-reveal-row">
+            <button class="btn past-reveal-btn" type="button" data-action="past-wrong-reveal" data-qid="${id}">${revealed ? "收起标准答案" : "查看标准答案"}</button>
+            <button class="btn past-mark-btn" type="button" data-action="past-mastered" data-qid="${id}">✓ 已掌握，移出错题本</button>
+          </div>
+          ${revealed ? pastAnswerHTML(question, true) : ""}
+        </article>`;
+    }).join("")}` : "";
+  list.innerHTML = baseHTML + pastHTML;
+}
+
+/* ---------- 重庆邮电大学历年期末 ---------- */
+const PAST_SECTION_NAMES = {
+  choice: "一、单项选择题",
+  reading: "二、程序阅读题",
+  program: "三、程序设计题",
+  comprehensive: "四、综合题"
+};
+
+const PAST_SECTION_ORDER = ["choice", "reading", "program", "comprehensive"];
+
+function pastSourceLabel(question) {
+  const paper = pastPaperMap.get(question.paperId);
+  if (!paper) return "重庆邮电大学 · 历年期末真题";
+  const exam = paper.exam.replace("（原卷加密）", "");
+  const section = question.section === "comprehensive" && paper.course.includes("（上）")
+    ? "四、综合应用题"
+    : PAST_SECTION_NAMES[question.section] || question.kind;
+  return `重庆邮电大学 · ${paper.yearLabel} · ${exam} · ${section}第${question.number}题`;
+}
+
+function pastAnswerHTML(question, compact = false) {
+  const paper = pastPaperMap.get(question.paperId);
+  let answerText = String(question.answer || "").trim();
+  let note = "";
+  if (question.section === "choice" && answerText) {
+    answerText = `标准答案：${answerText}`;
+  } else if (question.section === "reading" && !answerText) {
+    answerText = paper?.answerKeys?.reading || "";
+    note = "资料中未能把本题答案单独拆分，以下展示该卷程序阅读题的标准答案页。";
+  } else if (["program", "comprehensive"].includes(question.section)) {
+    const specificAnswer = answerText;
+    answerText = specificAnswer || paper?.answerKeys?.programming || "";
+    note = specificAnswer
+      ? "以下为原资料中本题对应的参考答案与评分标准。"
+      : "本题未能从原答案页中可靠拆分，以下展示该卷编程题与综合题的完整参考答案。";
+  }
+  if (!answerText) {
+    return `
+      <div class="past-answer-panel">
+        <div class="past-answer-head"><span>!</span><b>原资料未提供可提取的标准答案</b></div>
+        <p class="past-answer-note">${question.section === "comprehensive" ? "该套补考资料只包含题目与程序判分结果，没有附带参考代码。" : "题目正文已完整保留，可以对照课程知识自行作答。"}</p>
+      </div>`;
+  }
+  const multiline = answerText.includes("\n") || answerText.length > 180;
+  const content = multiline
+    ? `<pre class="past-answer-code past-answer-scroll">${escapeHTML(answerText)}</pre>`
+    : `<div class="past-answer-content">${escapeHTML(answerText)}</div>`;
+  return `
+    <div class="past-answer-panel" data-past-answer="${question.id}">
+      <div class="past-answer-head"><span>✓</span><b>${question.section === "choice" ? "标准答案" : "参考答案与评分标准"}</b></div>
+      ${content}
+      ${note ? `<p class="past-answer-note">${escapeHTML(note)}</p>` : ""}
+    </div>`;
+}
+
+function pastPaperCounts(paper) {
+  const items = pastQuestionsByPaper.get(paper.id) || [];
+  return {
+    total: items.length,
+    choice: items.filter(item => item.section === "choice").length,
+    reading: items.filter(item => item.section === "reading").length,
+    program: items.filter(item => item.section === "program").length,
+    comprehensive: items.filter(item => item.section === "comprehensive").length
+  };
+}
+
+function renderPastPaperCards() {
+  const stage = $("#pastStage");
+  if (!stage) return;
+  const papers = CQUPT.papers.filter(paper => {
+    if (ui.pastTrackFilter !== "all" && paper.track !== ui.pastTrackFilter) return false;
+    if (ui.pastYearFilter !== "all" && paper.academicYear !== ui.pastYearFilter) return false;
+    if (ui.pastExamFilter !== "all" && !paper.exam.includes(ui.pastExamFilter)) return false;
+    return true;
+  });
+  if (!papers.length) {
+    stage.innerHTML = `<div class="past-empty">当前筛选条件下没有试卷，换一个学年或课程分类试试。</div>`;
+    return;
+  }
+  stage.innerHTML = `
+    <div class="past-section-head">
+      <div><h2>重邮历年期末卷</h2><p>点击试卷进入逐题练习，题号与答案均按上传资料整理。</p></div>
+      <span>共 ${papers.length} 套</span>
+    </div>
+    <div class="past-paper-grid">
+      ${papers.map(paper => {
+        const counts = pastPaperCounts(paper);
+        const items = pastQuestionsByPaper.get(paper.id) || [];
+        const seen = items.filter(item => state.pastSeen[item.id]).length;
+        const mastered = items.filter(item => state.pastMastered[item.id]).length;
+        const progress = counts.total ? Math.round((mastered / counts.total) * 100) : 0;
+        const isGeneral = paper.track === "非计算机类";
+        const unreadable = paper.status === "unreadable";
+        return `
+          <article class="past-paper-card ${isGeneral ? "general" : "computer"} ${unreadable ? "is-unreadable" : ""}">
+            <div class="past-paper-top">
+              <span class="past-paper-track">${escapeHTML(paper.track)}</span>
+              <span class="past-paper-code">${escapeHTML(paper.courseCode || "CQUPT FINAL")}</span>
+            </div>
+            <h3>${escapeHTML(paper.exam)}</h3>
+            <p class="past-paper-term">${escapeHTML(paper.yearLabel)}</p>
+            <p class="past-paper-course">${escapeHTML(paper.course)}</p>
+            ${unreadable ? `
+              <p class="past-paper-counts"><span>${escapeHTML(paper.note || "原卷暂不可读")}</span></p>
+            ` : `
+              <div class="past-paper-counts">
+                <span>共 ${counts.total} 题</span>
+                ${counts.choice ? `<span>选择 ${counts.choice}</span>` : ""}
+                ${counts.reading ? `<span>阅读 ${counts.reading}</span>` : ""}
+                ${counts.program ? `<span>编程 ${counts.program}</span>` : ""}
+                ${counts.comprehensive ? `<span>综合 ${counts.comprehensive}</span>` : ""}
+              </div>
+              <div class="past-paper-progress" style="--paper-progress:${progress}%">
+                <div><span>已看 ${seen} 题</span><span>已掌握 ${mastered} / ${counts.total}</span></div>
+                <i></i>
+              </div>
+              <button class="past-paper-open" type="button" data-action="past-open-paper" data-paper="${paper.id}">
+                <span>进入逐题练习</span><span aria-hidden="true">→</span>
+              </button>`}
+          </article>`;
+      }).join("")}
+    </div>`;
+}
+
+function renderPastSearchResults() {
+  const stage = $("#pastStage");
+  if (!stage) return;
+  const query = ui.pastSearch.trim().toLowerCase();
+  const results = CQUPT.questions.filter(question => {
+    const paper = pastPaperMap.get(question.paperId);
+    if (!paper || paper.status !== "ok") return false;
+    const haystack = `${question.text} ${question.context} ${pastSourceLabel(question)} ${paper.course}`.toLowerCase();
+    return haystack.includes(query);
+  }).slice(0, 80);
+  stage.innerHTML = `
+    <div class="past-section-head">
+      <div><h2>真题搜索</h2><p>关键词“${escapeHTML(ui.pastSearch.trim())}”·最多显示前 80 条结果</p></div>
+      <span>找到 ${results.length}${results.length === 80 ? "+" : ""} 题</span>
+    </div>
+    ${results.length ? `<div class="past-search-results">${results.map(question => `
+      <article class="past-search-item">
+        <div>
+          <small>${escapeHTML(pastSourceLabel(question))}</small>
+          <b>${escapeHTML(question.text.replace(/\s+/g, " ").slice(0, 150))}</b>
+        </div>
+        <button type="button" data-action="past-open-question" data-paper="${question.paperId}" data-qid="${question.id}">打开第 ${question.number} 题</button>
+      </article>`).join("")}</div>` : `<div class="past-empty">没有找到包含“${escapeHTML(ui.pastSearch.trim())}”的题目，可以换一个更短的关键词。</div>`}`;
+}
+
+function renderPastWorkspace() {
+  const stage = $("#pastStage");
+  const paper = pastPaperMap.get(ui.pastPaperId);
+  const questions = pastQuestionsByPaper.get(ui.pastPaperId) || [];
+  if (!stage || !paper || paper.status !== "ok" || !questions.length) {
+    ui.pastPaperId = null;
+    ui.pastQuestionId = null;
+    renderPastHome();
+    return;
+  }
+  if (!questions.some(question => question.id === ui.pastQuestionId)) {
+    ui.pastQuestionId = questions[0].id;
+  }
+  const current = pastQuestionMap.get(ui.pastQuestionId);
+  const index = questions.findIndex(question => question.id === current.id);
+  const revealed = ui.pastRevealed.has(current.id);
+  const mastered = Boolean(state.pastMastered[current.id]);
+  const wrong = Boolean(state.pastWrong[current.id]);
+  const palette = PAST_SECTION_ORDER.map(section => {
+    const items = questions.filter(question => question.section === section);
+    if (!items.length) return "";
+    return `
+      <section class="past-palette-group">
+        <h3>${PAST_SECTION_NAMES[section]} · ${items.length} 题</h3>
+        <div class="past-palette-buttons">
+          ${items.map(question => `
+            <button class="past-palette-btn ${question.id === current.id ? "is-current" : ""} ${state.pastSeen[question.id] ? "is-seen" : ""} ${state.pastWrong[question.id] ? "is-wrong" : ""}"
+              type="button" data-action="past-select-question" data-qid="${question.id}"
+              title="${escapeHTML(pastSourceLabel(question))}">${question.number}</button>`).join("")}
+        </div>
+      </section>`;
+  }).join("");
+  const contextHTML = current.context
+    ? `<div class="past-context-title">⌘ 本题所属程序</div><pre class="past-code-context">${escapeHTML(current.context)}</pre>`
+    : "";
+  stage.innerHTML = `
+    <div class="past-workspace">
+      <div class="past-workspace-head">
+        <button class="past-back-btn" type="button" data-action="past-back">← 返回试卷列表</button>
+        <div class="past-workspace-title">
+          <small>${escapeHTML(paper.track)} · ${escapeHTML(paper.course)} · ${escapeHTML(paper.courseCode || "")}</small>
+          <h2>${escapeHTML(paper.yearLabel)} · ${escapeHTML(paper.exam)}</h2>
+        </div>
+      </div>
+      <div class="past-workspace-grid">
+        <aside class="past-palette" aria-label="本卷题号">${palette}</aside>
+        <article class="past-question-card">
+          <div class="past-source-label" data-source-label>${escapeHTML(pastSourceLabel(current))}</div>
+          <p class="past-question-text">${escapeHTML(current.text)}</p>
+          ${contextHTML}
+          <div class="past-reveal-row">
+            <button class="btn past-reveal-btn" type="button" data-action="past-reveal" data-qid="${current.id}">${revealed ? "收起标准答案" : "查看标准答案"}</button>
+            <button class="btn past-mark-btn ${mastered ? "is-active" : ""}" type="button" data-action="past-mastered" data-qid="${current.id}">✓ ${mastered ? "已掌握" : "标记已掌握"}</button>
+            <button class="btn past-wrong-btn ${wrong ? "is-active" : ""}" type="button" data-action="past-mark-wrong" data-qid="${current.id}">${wrong ? "已在错题本" : "加入错题本"}</button>
+          </div>
+          ${revealed ? pastAnswerHTML(current) : ""}
+          <div class="past-nav-row">
+            <button class="btn btn-ghost" type="button" data-action="past-prev" ${index === 0 ? "disabled" : ""}>← 上一题</button>
+            <span>本卷第 ${index + 1} / ${questions.length} 题 · 原题号 ${current.number}</span>
+            <button class="btn btn-primary" type="button" data-action="past-next" ${index === questions.length - 1 ? "disabled" : ""}>下一题 →</button>
+          </div>
+        </article>
+      </div>
+    </div>`;
+}
+
+function renderPastHome() {
+  const filters = $("#pastFilters");
+  if (filters) filters.hidden = false;
+  if (ui.pastSearch.trim()) renderPastSearchResults();
+  else renderPastPaperCards();
+}
+
+function renderPast() {
+  const sets = $("#pastStatSets");
+  const questions = $("#pastStatQuestions");
+  if (sets) sets.textContent = CQUPT.meta.papersTotal;
+  if (questions) questions.textContent = CQUPT.meta.questionCount;
+  const filters = $("#pastFilters");
+  const inWorkspace = Boolean(ui.pastPaperId && pastPaperMap.get(ui.pastPaperId)?.status === "ok");
+  const hero = $("#pastHero");
+  const stats = $("#pastStats");
+  if (hero) hero.hidden = inWorkspace;
+  if (stats) stats.hidden = inWorkspace;
+  if (filters) filters.hidden = inWorkspace;
+  if (inWorkspace) {
+    renderPastWorkspace();
+  } else {
+    ui.pastPaperId = null;
+    renderPastHome();
+  }
+  updateStats();
+}
+
+function openPastPaper(paperId) {
+  const paper = pastPaperMap.get(paperId);
+  const questions = pastQuestionsByPaper.get(paperId) || [];
+  if (!paper || paper.status !== "ok" || !questions.length) return;
+  ui.pastPaperId = paperId;
+  ui.pastQuestionId = questions[0].id;
+  renderPast();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function openPastQuestion(paperId, questionId) {
+  const paper = pastPaperMap.get(paperId);
+  if (!paper || paper.status !== "ok") return;
+  ui.pastPaperId = paperId;
+  ui.pastQuestionId = questionId;
+  ui.pastRevealed.delete(questionId);
+  renderPast();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function selectPastQuestion(questionId) {
+  if (!pastQuestionsByPaper.get(ui.pastPaperId)?.some(question => question.id === questionId)) return;
+  ui.pastQuestionId = questionId;
+  renderPastWorkspace();
+  const card = $(".past-question-card");
+  if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function togglePastAnswer(questionId, wrongContext = false) {
+  if (!pastQuestionMap.has(questionId)) return;
+  if (ui.pastRevealed.has(questionId)) {
+    ui.pastRevealed.delete(questionId);
+  } else {
+    ui.pastRevealed.add(questionId);
+    if (!state.pastSeen[questionId]) {
+      state.pastSeen[questionId] = { updatedAt: Date.now() };
+      saveState();
+    }
+  }
+  if (wrongContext) renderWrong();
+  else renderPastWorkspace();
+}
+
+function markPastMastered(questionId) {
+  const question = pastQuestionMap.get(questionId);
+  if (!question) return;
+  if (state.pastMastered[questionId]) {
+    delete state.pastMastered[questionId];
+    showToast("已取消“掌握”标记。");
+  } else {
+    state.pastMastered[questionId] = { updatedAt: Date.now() };
+    delete state.pastWrong[questionId];
+    ui.pastRevealed.add(questionId);
+    showToast("已标记掌握，并从重邮错题中移出。");
+  }
+  saveState();
+  updateStats();
+  if (currentView === "wrong") renderWrong();
+  else renderPastWorkspace();
+}
+
+function markPastWrong(questionId) {
+  const question = pastQuestionMap.get(questionId);
+  if (!question) return;
+  if (state.pastWrong[questionId]) {
+    delete state.pastWrong[questionId];
+    showToast("已从错题本移除。");
+  } else {
+    state.pastWrong[questionId] = { updatedAt: Date.now(), paperId: question.paperId };
+    delete state.pastMastered[questionId];
+    showToast("已加入错题本，可在“错题回顾”中统一复习。");
+  }
+  saveState();
+  updateStats();
+  if (currentView === "wrong") renderWrong();
+  else renderPastWorkspace();
 }
 
 /* ---------- 模拟小测 ---------- */
@@ -814,6 +1192,7 @@ function renderExam() {
 
 /* ---------- 导航与事件 ---------- */
 const viewRenderers = {
+  past: renderPast,
   learn: renderLearn,
   sprint: renderSprint,
   wrong: renderWrong,
@@ -821,7 +1200,7 @@ const viewRenderers = {
 };
 
 function showView(view, scroll = true) {
-  if (!viewRenderers[view]) view = "learn";
+  if (!viewRenderers[view]) view = "past";
   currentView = view;
   $$(".view").forEach(section => {
     const visible = section.dataset.view === view;
@@ -936,14 +1315,51 @@ document.addEventListener("click", event => {
     pickSprintQuestion();
     renderSprintCard();
   } else if (action === "clear-wrong") {
-    const count = Object.keys(state.wrong).filter(id => questionMap.has(id)).length;
+    const count = Object.keys(state.wrong).filter(id => questionMap.has(id)).length
+      + Object.keys(state.pastWrong || {}).filter(id => pastQuestionMap.has(id)).length;
     if (count && window.confirm(`确定清空 ${count} 道错题吗？历史正确率会保留。`)) {
       state.wrong = {};
+      state.pastWrong = {};
       saveState();
       updateStats();
       renderWrong();
       showToast("错题本已清空。");
     }
+  } else if (action === "past-start") {
+    const first = CQUPT.papers.find(paper => paper.status === "ok" && (pastQuestionsByPaper.get(paper.id) || []).length);
+    if (first) openPastPaper(first.id);
+  } else if (action === "past-random-paper") {
+    const available = CQUPT.papers.filter(paper => paper.status === "ok" && (pastQuestionsByPaper.get(paper.id) || []).length);
+    if (available.length) {
+      const paper = available[Math.floor(Math.random() * available.length)];
+      const items = pastQuestionsByPaper.get(paper.id);
+      const question = items[Math.floor(Math.random() * items.length)];
+      openPastQuestion(paper.id, question.id);
+      showToast(`已随机打开：${paper.yearLabel} ${paper.exam}`);
+    }
+  } else if (action === "past-open-paper") {
+    openPastPaper(button.dataset.paper);
+  } else if (action === "past-open-question") {
+    openPastQuestion(button.dataset.paper, button.dataset.qid);
+  } else if (action === "past-back") {
+    ui.pastPaperId = null;
+    ui.pastQuestionId = null;
+    renderPast();
+  } else if (action === "past-select-question") {
+    selectPastQuestion(button.dataset.qid);
+  } else if (action === "past-reveal") {
+    togglePastAnswer(button.dataset.qid, false);
+  } else if (action === "past-wrong-reveal") {
+    togglePastAnswer(button.dataset.qid, true);
+  } else if (action === "past-mastered") {
+    markPastMastered(button.dataset.qid);
+  } else if (action === "past-mark-wrong") {
+    markPastWrong(button.dataset.qid);
+  } else if (action === "past-prev" || action === "past-next") {
+    const items = pastQuestionsByPaper.get(ui.pastPaperId) || [];
+    const index = items.findIndex(question => question.id === ui.pastQuestionId);
+    const nextIndex = index + (action === "past-next" ? 1 : -1);
+    if (items[nextIndex]) selectPastQuestion(items[nextIndex].id);
   } else if (action === "start-exam") {
     startExam();
   } else if (action === "exam-choice") {
@@ -991,11 +1407,46 @@ if (sprintSelect) {
   });
 }
 
+function populatePastFilters() {
+  const yearSelect = $("#pastYear");
+  if (!yearSelect) return;
+  const years = [...new Set(CQUPT.papers.map(paper => paper.academicYear))].sort().reverse();
+  yearSelect.innerHTML = `<option value="all">全部学年</option>` +
+    years.map(year => `<option value="${escapeHTML(year)}">${escapeHTML(year)} 学年</option>`).join("");
+
+  const trackSelect = $("#pastTrack");
+  if (trackSelect) {
+    trackSelect.addEventListener("change", () => {
+      ui.pastTrackFilter = trackSelect.value;
+      if (currentView === "past" && !ui.pastPaperId) renderPastHome();
+    });
+  }
+  yearSelect.addEventListener("change", () => {
+    ui.pastYearFilter = yearSelect.value;
+    if (currentView === "past" && !ui.pastPaperId) renderPastHome();
+  });
+  const examSelect = $("#pastExam");
+  if (examSelect) {
+    examSelect.addEventListener("change", () => {
+      ui.pastExamFilter = examSelect.value;
+      if (currentView === "past" && !ui.pastPaperId) renderPastHome();
+    });
+  }
+  const search = $("#pastSearch");
+  if (search) {
+    search.addEventListener("input", () => {
+      ui.pastSearch = search.value;
+      if (currentView === "past" && !ui.pastPaperId) renderPastHome();
+    });
+  }
+}
+
 function init() {
   populateSprintFilter();
+  populatePastFilters();
   updateStats();
   const requested = location.hash.replace(/^#/, "");
-  showView(viewRenderers[requested] ? requested : "learn", false);
+  showView(viewRenderers[requested] ? requested : "past", false);
 }
 
 init();
