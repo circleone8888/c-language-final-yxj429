@@ -77,6 +77,7 @@ let currentView = "past";
 const feedback = {};
 const ui = {
   sprintCurrent: null,
+  sprintPastSection: "all",
   exam: null,
   pastPaperId: null,
   pastQuestionId: null,
@@ -200,13 +201,9 @@ function updateStats() {
   set("#statTopics", stats.masteredTopics);
   set("#statWrong", stats.wrongCount);
   set("#wrongNavCount", `${stats.wrongCount} 题待复习`);
-  set("#sprintDone", stats.practiced);
-  set("#sprintTotal", QUESTIONS.length);
   set("#pastStatMastered", Object.keys(state.pastMastered || {}).filter(id => pastQuestionMap.has(id)).length);
   const wrongDot = $("#wrongDot");
   if (wrongDot) wrongDot.hidden = stats.wrongCount === 0;
-  const bar = $("#sprintBar");
-  if (bar) bar.style.width = `${Math.min(100, (stats.practiced / QUESTIONS.length) * 100)}%`;
 }
 
 function recordAttempt(question, correct, answer) {
@@ -382,6 +379,14 @@ function renderTopicRail() {
   }).join("");
 }
 
+const TOPIC_PAST_KEYWORDS = {
+  t01: "main", t02: "sizeof", t03: "运算符", t04: "scanf", t05: "switch",
+  t06: "for", t07: "循环", t08: "数组", t09: "二维数组", t10: "字符串",
+  t11: "函数", t12: "递归", t13: "静态", t14: "指针", t15: "指针",
+  t16: "函数指针", t17: "结构体", t18: "链表", t19: "malloc", t20: "宏",
+  t21: "位", t22: "文件"
+};
+
 function renderTopicDetail() {
   const detail = $("#topicDetail");
   if (!detail) return;
@@ -399,6 +404,7 @@ function renderTopicDetail() {
       </div>
       <h3>${escapeHTML(topic.title)}</h3>
       <p>${escapeHTML(topic.desc)}</p>
+      <button class="topic-past-link" type="button" data-action="topic-past-search" data-keyword="${escapeHTML(TOPIC_PAST_KEYWORDS[topic.id] || topic.title)}">在重邮历年真题中检索「${escapeHTML(TOPIC_PAST_KEYWORDS[topic.id] || topic.title)}」 <span aria-hidden="true">→</span></button>
     </section>
 
     <div class="topic-facts">
@@ -461,56 +467,86 @@ function recommendTopic() {
 function populateSprintFilter() {
   const select = $("#sprintTopic");
   if (!select) return;
-  select.innerHTML = `<option value="all">全部 22 个考点</option>` + TOPICS.map((topic, index) =>
-    `<option value="${topic.id}">${String(index + 1).padStart(2, "0")} · ${escapeHTML(topic.title)}</option>`
-  ).join("");
-  select.value = state.sprintFilter;
+  const sections = [
+    ["all", "全部重邮历年期末题"],
+    ["choice", "一、单项选择题"],
+    ["reading", "二、程序阅读题"],
+    ["program", "三、程序设计题"],
+    ["comprehensive", "四、综合题"]
+  ];
+  select.innerHTML = sections.map(([value, label]) => {
+    const count = value === "all"
+      ? CQUPT.questions.length
+      : CQUPT.questions.filter(question => question.section === value).length;
+    return `<option value="${value}">${escapeHTML(label)} · ${count} 题</option>`;
+  }).join("");
+  select.value = ui.sprintPastSection;
 }
 
 function sprintCandidates() {
-  return state.sprintFilter === "all"
-    ? [...QUESTIONS]
-    : QUESTIONS.filter(question => question.topic === state.sprintFilter);
+  const valid = CQUPT.questions.filter(question => pastPaperMap.get(question.paperId)?.status === "ok");
+  return ui.sprintPastSection === "all"
+    ? valid
+    : valid.filter(question => question.section === ui.sprintPastSection);
 }
 
 function pickSprintQuestion() {
   const candidates = sprintCandidates();
   if (!candidates.length) return null;
   const sorted = [...candidates].sort((a, b) => {
-    const aa = state.attempts[a.id]?.attempts || 0;
-    const bb = state.attempts[b.id]?.attempts || 0;
-    if (aa !== bb) return aa - bb;
-    const ac = state.attempts[a.id]?.correct || 0;
-    const bc = state.attempts[b.id]?.correct || 0;
-    if (ac !== bc) return ac - bc;
-    return QUESTIONS.indexOf(a) - QUESTIONS.indexOf(b);
+    const aMastered = state.pastMastered[a.id] ? 1 : 0;
+    const bMastered = state.pastMastered[b.id] ? 1 : 0;
+    if (aMastered !== bMastered) return aMastered - bMastered;
+    const aSeen = state.pastSeen[a.id] ? 1 : 0;
+    const bSeen = state.pastSeen[b.id] ? 1 : 0;
+    if (aSeen !== bSeen) return aSeen - bSeen;
+    const aWrong = state.pastWrong[a.id] ? 0 : 1;
+    const bWrong = state.pastWrong[b.id] ? 0 : 1;
+    if (aWrong !== bWrong) return aWrong - bWrong;
+    return CQUPT.questions.indexOf(a) - CQUPT.questions.indexOf(b);
   });
   const pool = sorted.filter(question => question.id !== ui.sprintCurrent);
-  const chosen = pool[0] || sorted[0];
+  const candidatesWithoutPriority = pool.filter(question => !state.pastMastered[question.id]);
+  const chosen = candidatesWithoutPriority[0] || pool[0] || sorted[0];
   ui.sprintCurrent = chosen.id;
-  delete feedback[`sprint:${chosen.id}`];
+  ui.pastRevealed.delete(chosen.id);
   return chosen;
 }
 
 function renderSprintCard() {
   const stage = $("#sprintCard");
   if (!stage) return;
-  if (!ui.sprintCurrent || !questionMap.has(ui.sprintCurrent)) pickSprintQuestion();
-  const question = questionMap.get(ui.sprintCurrent);
+  if (!ui.sprintCurrent || !pastQuestionMap.has(ui.sprintCurrent)) pickSprintQuestion();
+  const question = pastQuestionMap.get(ui.sprintCurrent);
   if (!question) {
     stage.innerHTML = `<div class="empty-card"><h3>这个范围暂时没有题目</h3></div>`;
     return;
   }
-  const topic = topicMap.get(question.topic);
-  const result = feedback[`sprint:${question.id}`] || null;
+  const revealed = ui.pastRevealed.has(question.id);
+  const mastered = Boolean(state.pastMastered[question.id]);
+  const wrong = Boolean(state.pastWrong[question.id]);
+  const contextHTML = question.context
+    ? `<div class="past-context-title">⌘ 本题所属程序</div><pre class="past-code-context">${escapeHTML(question.context)}</pre>`
+    : "";
   stage.innerHTML = `
-    <article class="quiz-card">
-      ${questionHeader(question, `<span class="tag ${topic.tone}">${escapeHTML(topic.title)}</span>`)}
-      <p class="question-copy">${richText(question.prompt)}</p>
-      ${renderQuestionBody(question, "sprint", result)}
+    <article class="quiz-card past-sprint-card">
+      <div class="past-source-label">${escapeHTML(pastSourceLabel(question))}</div>
+      <div class="question-top">
+        <span class="tag ${typeTonePast(question.section)}">${escapeHTML(question.kind)}</span>
+        <span class="tag ${question.paperId.includes("general") ? "violet" : "teal"}">${escapeHTML(pastPaperMap.get(question.paperId).track)}</span>
+        <span class="question-id">原题号 ${question.number}</span>
+      </div>
+      <p class="past-question-text">${escapeHTML(question.text)}</p>
+      ${contextHTML}
+      <div class="past-reveal-row">
+        <button class="btn past-reveal-btn" type="button" data-action="past-reveal" data-qid="${question.id}">${revealed ? "收起标准答案" : "查看标准答案"}</button>
+        <button class="btn past-mark-btn ${mastered ? "is-active" : ""}" type="button" data-action="past-mastered" data-qid="${question.id}">✓ ${mastered ? "已掌握" : "标记已掌握"}</button>
+        <button class="btn past-wrong-btn ${wrong ? "is-active" : ""}" type="button" data-action="past-mark-wrong" data-qid="${question.id}">${wrong ? "已在错题本" : "加入错题本"}</button>
+      </div>
+      ${revealed ? pastAnswerHTML(question) : ""}
       <div class="quiz-foot">
-        <p>${result ? "已经记录本题结果，可以继续下一题。" : "先作答再看解析，学习效果更好。"}</p>
-        <button class="btn next-btn" type="button" data-action="sprint-next">${result ? "下一题" : "换一题"} <span aria-hidden="true">→</span></button>
+        <p>${revealed ? "已显示原资料标准答案，可标记掌握或加入错题本。" : "先独立作答，再展开标准答案核对。"}</p>
+        <button class="btn next-btn" type="button" data-action="sprint-next">下一道重邮真题 <span aria-hidden="true">→</span></button>
       </div>
     </article>`;
 }
@@ -572,6 +608,14 @@ function renderQuestionBody(question, context, result) {
 
 function renderSprint() {
   updateStats();
+  const validIds = new Set(CQUPT.questions.map(question => question.id));
+  const seen = Object.keys(state.pastSeen || {}).filter(id => validIds.has(id)).length;
+  const done = $("#sprintDone");
+  const total = $("#sprintTotal");
+  const bar = $("#sprintBar");
+  if (done) done.textContent = seen;
+  if (total) total.textContent = CQUPT.questions.length;
+  if (bar) bar.style.width = `${CQUPT.questions.length ? (seen / CQUPT.questions.length) * 100 : 0}%`;
   renderSprintCard();
 }
 
@@ -595,7 +639,7 @@ function renderWrong() {
       </div>`;
     return;
   }
-  const baseHTML = records.map(([id, reason]) => {
+  const baseCards = records.map(([id, reason]) => {
     const question = questionMap.get(id);
     const context = "wrong";
     return `
@@ -610,6 +654,9 @@ function renderWrong() {
         ${renderQuestionBody(question, context, feedback[`${context}:${id}`] || null)}
       </article>`;
   }).join("");
+  const baseHTML = records.length
+    ? `<div class="past-wrong-group-title base-wrong-group">基础考点练习错题</div>${baseCards}`
+    : "";
   const pastHTML = pastRecords.length ? `
     <div class="past-wrong-group-title">重邮历年期末错题</div>
     ${pastRecords.map(([id, reason]) => {
@@ -636,7 +683,7 @@ function renderWrong() {
           ${revealed ? pastAnswerHTML(question, true) : ""}
         </article>`;
     }).join("")}` : "";
-  list.innerHTML = baseHTML + pastHTML;
+  list.innerHTML = pastHTML + baseHTML;
 }
 
 /* ---------- 重庆邮电大学历年期末 ---------- */
@@ -648,6 +695,10 @@ const PAST_SECTION_NAMES = {
 };
 
 const PAST_SECTION_ORDER = ["choice", "reading", "program", "comprehensive"];
+
+function typeTonePast(section) {
+  return { choice: "violet", reading: "teal", program: "amber", comprehensive: "coral" }[section] || "";
+}
 
 function pastSourceLabel(question) {
   const paper = pastPaperMap.get(question.paperId);
@@ -919,9 +970,11 @@ function togglePastAnswer(questionId, wrongContext = false) {
     if (!state.pastSeen[questionId]) {
       state.pastSeen[questionId] = { updatedAt: Date.now() };
       saveState();
+      updateStats();
     }
   }
   if (wrongContext) renderWrong();
+  else if (currentView === "sprint") renderSprint();
   else renderPastWorkspace();
 }
 
@@ -940,6 +993,7 @@ function markPastMastered(questionId) {
   saveState();
   updateStats();
   if (currentView === "wrong") renderWrong();
+  else if (currentView === "sprint") renderSprintCard();
   else renderPastWorkspace();
 }
 
@@ -957,6 +1011,7 @@ function markPastWrong(questionId) {
   saveState();
   updateStats();
   if (currentView === "wrong") renderWrong();
+  else if (currentView === "sprint") renderSprintCard();
   else renderPastWorkspace();
 }
 
@@ -1040,7 +1095,10 @@ function updateExamTimer() {
     timer.textContent = formatTime(exam.remaining);
     timer.classList.toggle("is-urgent", exam.remaining <= 60);
   }
-  if (exam.remaining <= 0) submitExam(true);
+  if (exam.remaining <= 0) {
+    if (exam.mode === "cqupt") submitCquptExam(true);
+    else submitExam(true);
+  }
 }
 
 function renderExamPaper() {
@@ -1182,12 +1240,211 @@ function renderExamResult() {
 
 function renderExam() {
   if (!ui.exam) {
-    renderExamIntro();
+    renderCquptExamIntro();
   } else if (ui.exam.submitted) {
-    renderExamResult();
+    renderCquptExamResult();
   } else {
-    renderExamPaper();
+    renderCquptExamPaper();
   }
+}
+
+function cquptExamPool() {
+  return CQUPT.questions.filter(question =>
+    question.section === "choice" &&
+    /^[A-D]$/.test(String(question.answer || "").trim()) &&
+    pastPaperMap.get(question.paperId)?.status === "ok"
+  );
+}
+
+function renderCquptExamIntro() {
+  const stage = $("#examStage");
+  if (!stage) return;
+  const history = state.examHistory.slice(0, 5);
+  const poolSize = cquptExamPool().length;
+  stage.innerHTML = `
+    <section class="exam-intro cqupt-exam-intro">
+      <div>
+        <span class="tag teal">CQUPT · 重邮历年期末选择题</span>
+        <h2>用 10 分钟，做 10 道重邮真题。</h2>
+        <p>每次从 ${poolSize} 道重邮历年期末选择题中随机抽取。题干保留原卷内容与选项，你只需选择 A、B、C 或 D。</p>
+        <ul class="exam-rules">
+          <li><span>1</span> 共 ${EXAM_SIZE} 题，每题 10 分，满分 100 分</li>
+          <li><span>2</span> 限时 ${EXAM_SECONDS / 60} 分钟，可以提前交卷</li>
+          <li><span>3</span> 答对自动标记掌握，答错或未答自动加入重邮错题本</li>
+          <li><span>4</span> 交卷后保留每题的重邮学年、学期、卷别与原题号</li>
+        </ul>
+        <button class="btn past-primary" type="button" data-action="start-exam">开始重邮真题小测 <span aria-hidden="true">→</span></button>
+      </div>
+      <aside class="history-box">
+        <h3>最近成绩</h3>
+        ${history.length ? history.map(item => `
+          <div class="history-item">
+            <span class="history-score">${Number(item.score) || 0}</span>
+            <div><b>${Number(item.correct) || 0} / ${Number(item.total) || EXAM_SIZE} 题正确</b><small>用时 ${formatTime(item.used || 0)}</small></div>
+            <time>${escapeHTML(historyTime(item.at))}</time>
+          </div>`).join("") : `<div class="history-empty">还没有重邮真题小测记录，准备好就开始第一套。</div>`}
+      </aside>
+    </section>`;
+}
+
+function startCquptExam() {
+  clearInterval(examTimerId);
+  const selected = shuffle(cquptExamPool()).slice(0, EXAM_SIZE);
+  ui.exam = {
+    mode: "cqupt",
+    questions: selected,
+    answers: {},
+    total: EXAM_SECONDS,
+    remaining: EXAM_SECONDS,
+    startedAt: Date.now(),
+    submitted: false,
+    result: null
+  };
+  renderExam();
+  examTimerId = setInterval(updateExamTimer, 500);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function renderCquptExamPaper() {
+  const stage = $("#examStage");
+  const exam = ui.exam;
+  if (!stage || !exam) return;
+  const answered = Object.keys(exam.answers).length;
+  stage.innerHTML = `
+    <div class="exam-bar">
+      <div class="exam-bar-title">
+        <b>重邮真题小测进行中 · 已答 ${answered} / ${exam.questions.length}</b>
+        <small>每题均来自重邮历年期末卷；刷新页面会结束本次作答</small>
+      </div>
+      <div class="exam-controls">
+        <span class="exam-timer ${exam.remaining <= 60 ? "is-urgent" : ""}" aria-label="剩余时间">
+          ◷ <span id="examTimer">${formatTime(exam.remaining)}</span>
+        </span>
+        <button class="exam-submit" type="button" data-action="submit-exam">交卷并判分</button>
+      </div>
+    </div>
+    <div class="exam-questions">
+      ${exam.questions.map((question, number) => {
+        const selected = exam.answers[question.id];
+        return `
+          <article class="exam-question cqupt-exam-question ${selected === undefined ? "is-unanswered" : ""}" id="exam-q-${number + 1}">
+            <div class="question-top">
+              <span class="tag violet">第 ${number + 1} 题 / 共 ${exam.questions.length} 题</span>
+              <span class="tag ${question.paperId.includes("general") ? "violet" : "teal"}">${escapeHTML(pastPaperMap.get(question.paperId).track)}</span>
+              <span class="question-id">原卷答案 ${escapeHTML(question.answer)}</span>
+            </div>
+            <div class="past-source-label">${escapeHTML(pastSourceLabel(question))}</div>
+            <div class="past-question-text cqupt-exam-text">${escapeHTML(question.text)}</div>
+            <div class="cqupt-letter-grid" role="group" aria-label="选择答案">
+              ${["A", "B", "C", "D"].map(letter => `
+                <button class="cqupt-letter-btn ${selected === letter ? "is-selected" : ""}" type="button"
+                  data-action="exam-choice" data-q="${question.id}" data-choice="${letter}">
+                  <b>${letter}</b><span>选择 ${letter}</span>
+                </button>`).join("")}
+            </div>
+          </article>`;
+      }).join("")}
+    </div>
+    <div class="exam-paper-end">
+      <span>已答 ${answered} / ${exam.questions.length}</span>
+      <button class="btn past-primary" type="button" data-action="submit-exam">交卷并查看重邮真题成绩</button>
+    </div>`;
+}
+
+function submitCquptExam(automatic = false) {
+  const exam = ui.exam;
+  if (!exam || exam.submitted) return;
+  if (!automatic) {
+    const unanswered = exam.questions.length - Object.keys(exam.answers).length;
+    const prompt = unanswered > 0
+      ? `还有 ${unanswered} 题未作答，未作答会加入重邮错题本。确定现在交卷吗？`
+      : "确定交卷并查看重邮真题小测成绩吗？";
+    if (!window.confirm(prompt)) return;
+  }
+  updateExamTimer();
+  clearInterval(examTimerId);
+  examTimerId = null;
+  const now = Date.now();
+  const details = exam.questions.map(question => {
+    const selected = exam.answers[question.id] || null;
+    const correct = selected === String(question.answer).trim();
+    if (correct) {
+      state.pastMastered[question.id] = { updatedAt: now };
+      delete state.pastWrong[question.id];
+    } else {
+      state.pastWrong[question.id] = { updatedAt: now, paperId: question.paperId };
+      delete state.pastMastered[question.id];
+    }
+    return { question, answer: selected, correct };
+  });
+  const correctCount = details.filter(item => item.correct).length;
+  const score = correctCount * 10;
+  const used = exam.total - exam.remaining;
+  exam.submitted = true;
+  exam.result = { score, correct: correctCount, total: exam.questions.length, used, automatic, details };
+  state.examHistory.unshift({
+    score, correct: correctCount, total: exam.questions.length, used, at: now
+  });
+  state.examHistory = state.examHistory.slice(0, 10);
+  saveState();
+  updateStats();
+  renderExam();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  if (automatic) showToast("时间到，已自动交卷。");
+}
+
+function renderCquptExamResult() {
+  const stage = $("#examStage");
+  const exam = ui.exam;
+  if (!stage || !exam?.result) return;
+  const result = exam.result;
+  const message = result.score >= 90 ? "重邮历年选择题掌握得很稳，可以继续回归错题和整套真题。"
+    : result.score >= 75 ? "基础不错，把失分选择题加入错题本后再刷一轮。"
+      : result.score >= 60 ? "已经及格，建议按错题所属学年和卷别集中复习。"
+        : "先别追求速度，把错题展开标准答案后逐题弄懂。";
+  const title = result.score >= 90 ? "重邮真题发挥出色！" : result.score >= 60 ? "完成一次重邮真题检验" : "先补重邮真题漏洞";
+  stage.innerHTML = `
+    <section class="result-card">
+      <div class="result-top">
+        <div class="score-ring" style="--score-angle:${result.score * 3.6}deg">
+          <strong>${result.score}</strong><small>分</small>
+        </div>
+        <div class="result-copy">
+          <span class="eyebrow">${result.automatic ? "时间到 · 自动交卷" : "重邮历年选择题小测结果"}</span>
+          <h2>${title}</h2>
+          <p>${message}</p>
+          <div class="result-stats">
+            <span><b>${result.correct} / ${result.total}</b>答对题数</span>
+            <span><b>${formatTime(result.used)}</b>本次用时</span>
+            <span><b>${result.total - result.correct}</b>已加入重邮错题本</span>
+          </div>
+        </div>
+      </div>
+      <div class="result-detail">
+        <div class="result-detail-head">
+          <h3>重邮真题逐题回顾</h3>
+          <div class="result-actions">
+            <button class="btn btn-soft" type="button" data-goto="wrong">复习重邮错题本</button>
+            <button class="btn btn-ghost" type="button" data-action="exam-again">再测一套重邮真题</button>
+          </div>
+        </div>
+        ${result.details.map((item, index) => `
+          <div class="review-item">
+            <div class="question-top">
+              <span class="tag ${item.correct ? "green" : "red"}">${item.correct ? "回答正确 · 已掌握" : "答错 · 已进错题本"}</span>
+              <span class="tag ${item.question.paperId.includes("general") ? "violet" : "teal"}">${escapeHTML(pastPaperMap.get(item.question.paperId).track)}</span>
+              <span class="question-id">小测第 ${index + 1} 题</span>
+            </div>
+            <div class="past-source-label">${escapeHTML(pastSourceLabel(item.question))}</div>
+            <div class="past-question-text review-past-text">${escapeHTML(item.question.text)}</div>
+            <div class="review-answer">
+              <span class="${item.correct ? "good" : "bad"}">你的答案：${escapeHTML(item.answer || "未作答")}</span>
+              <span class="good">标准答案：${escapeHTML(item.question.answer)}</span>
+            </div>
+            <p class="review-explain">来源：${escapeHTML(pastSourceLabel(item.question))}</p>
+          </div>`).join("")}
+      </div>
+    </section>`;
 }
 
 /* ---------- 导航与事件 ---------- */
@@ -1293,6 +1550,14 @@ document.addEventListener("click", event => {
     renderLearn();
   } else if (action === "recommend-topic") {
     recommendTopic();
+  } else if (action === "topic-past-search") {
+    const keyword = button.dataset.keyword || "";
+    ui.pastSearch = keyword;
+    ui.pastPaperId = null;
+    ui.pastQuestionId = null;
+    const searchInput = $("#pastSearch");
+    if (searchInput) searchInput.value = keyword;
+    showView("past");
   } else if (action === "learn-choice") {
     handleChoice("learn", button);
   } else if (action === "sprint-choice") {
@@ -1361,14 +1626,20 @@ document.addEventListener("click", event => {
     const nextIndex = index + (action === "past-next" ? 1 : -1);
     if (items[nextIndex]) selectPastQuestion(items[nextIndex].id);
   } else if (action === "start-exam") {
-    startExam();
+    startCquptExam();
   } else if (action === "exam-choice") {
     if (ui.exam && !ui.exam.submitted) {
-      ui.exam.answers[button.dataset.q] = Number(button.dataset.choice);
-      renderExamPaper();
+      if (ui.exam.mode === "cqupt") {
+        ui.exam.answers[button.dataset.q] = button.dataset.choice;
+        renderCquptExamPaper();
+      } else {
+        ui.exam.answers[button.dataset.q] = Number(button.dataset.choice);
+        renderExamPaper();
+      }
     }
   } else if (action === "submit-exam") {
-    submitExam(false);
+    if (ui.exam?.mode === "cqupt") submitCquptExam(false);
+    else submitExam(false);
   } else if (action === "exam-again") {
     ui.exam = null;
     renderExam();
@@ -1399,11 +1670,10 @@ document.addEventListener("input", event => {
 const sprintSelect = $("#sprintTopic");
 if (sprintSelect) {
   sprintSelect.addEventListener("change", () => {
-    state.sprintFilter = sprintSelect.value;
+    ui.sprintPastSection = sprintSelect.value;
     ui.sprintCurrent = null;
-    saveState();
     pickSprintQuestion();
-    renderSprintCard();
+    renderSprint();
   });
 }
 

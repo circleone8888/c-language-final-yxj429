@@ -3313,6 +3313,124 @@ main {
   border-radius: 999px;
 }
 
+.base-wrong-group {
+  color: #6650b4;
+}
+
+.base-wrong-group::before {
+  background: linear-gradient(#6b5bd5, #a18bea);
+}
+
+.topic-past-link {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 17px;
+  padding: 8px 12px;
+  color: #125e74;
+  background: #e2f4f4;
+  border: 1px solid #bfdfe0;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 800;
+  transition: background .18s ease, transform .18s ease;
+}
+
+.topic-past-link:hover {
+  background: #d7eeee;
+  transform: translateX(2px);
+}
+
+.past-sprint-card .past-question-text {
+  font-size: 17px;
+}
+
+.past-sprint-card .question-top {
+  margin-top: 4px;
+}
+
+.cqupt-exam-intro .tag.teal {
+  color: #0f6d69;
+  background: #def5f0;
+}
+
+.cqupt-letter-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 9px;
+  margin-top: 18px;
+}
+
+.cqupt-letter-btn {
+  display: flex;
+  min-height: 58px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #46516a;
+  background: #f5f2eb;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  transition: transform .16s ease, background .16s ease, border-color .16s ease;
+}
+
+.cqupt-letter-btn:hover {
+  background: #fff;
+  border-color: #aaa2ed;
+  transform: translateY(-2px);
+}
+
+.cqupt-letter-btn b {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  color: #596079;
+  background: #e9e5dc;
+  border-radius: 8px;
+  font-family: Consolas, monospace;
+  font-size: 12px;
+}
+
+.cqupt-letter-btn span {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.cqupt-letter-btn.is-selected {
+  color: #fff;
+  background: linear-gradient(135deg, #1c6378, #1b9990);
+  border-color: transparent;
+  box-shadow: 0 8px 18px rgba(25, 112, 119, .22);
+}
+
+.cqupt-letter-btn.is-selected b {
+  color: #174c60;
+  background: #ffd78c;
+}
+
+.cqupt-exam-text {
+  margin-top: 11px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.8;
+}
+
+.review-past-text {
+  margin-top: 9px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+@media (max-width: 520px) {
+  .cqupt-letter-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
 @media (max-width: 1120px) {
   .past-paper-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
